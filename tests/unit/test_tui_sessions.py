@@ -561,9 +561,9 @@ async def test_server_title_event_updates_tab():
 
 
 @pytest.mark.anyio
-async def test_send_long_message_shows_dots_in_tab():
-    """E2E: al enviar una petición larga, la pestaña muestra '...'."""
-    from unittest.mock import MagicMock, AsyncMock
+async def test_send_long_message_shows_carousel_window_in_tab():
+    """E2E: al enviar una petición larga, la pestaña muestra una ventana del carrusel y arranca el timer."""
+    from unittest.mock import MagicMock
 
     app = _make_app()
     async with app.run_test() as pilot:
@@ -576,54 +576,50 @@ async def test_send_long_message_shows_dots_in_tab():
         session._managers_ready = True
 
         largo = "necesito que implementes por favor el sistema completo de pagos"
-        assert len(largo) > 20
+        assert len(largo) > app._marquee_width
         await app._handle_input_async(largo, session.session_id)
         await pilot.pause()
         await pilot.pause()
 
         btn = app.query_one(f"#session-tab-{session.session_id}")
-        shown = btn.label.plain.strip()
-        # Sin el spinner (no hay proceso), debe verse el título cortado con ...
-        core = shown[2:].strip() if shown[:1] in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" else shown
-        assert core.endswith("..."), f"sin puntos: {shown!r}"
-        assert len(core) <= 26, f"demasiado largo: {shown!r}"
+        shown = btn.label.plain
+        core = shown[2:] if shown[:1] in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" else shown
+        assert len(core) == app._marquee_width, f"ancho inesperado: {core!r}"
+        assert app._marquee_timer is not None
 
 
 @pytest.mark.anyio
-async def test_tab_marquee_scrolls_long_title_on_hover():
-    import asyncio as _asyncio
-
+async def test_tab_carousel_scrolls_long_title_automatically():
     app = _make_app()
     async with app.run_test() as pilot:
         await pilot.pause()
         await _dismiss_splash(app, pilot)
         session = app.get_active_session()
         largo = "Implementar el sistema completo de pagos distribuidos"
-        assert len(largo) > 20
+        assert len(largo) > app._marquee_width
         app._apply_session_title(session.session_id, largo)
         await pilot.pause()
-        btn = app.query_one(f"#session-tab-{session.session_id}")
-        static = btn.label.plain
-        assert static.strip().endswith("..."), static
 
-        # Al posicionar el ratón, la marquesina empieza a desplazar el título
-        await pilot.hover(f"#session-tab-{session.session_id}")
-        seen = set()
-        for _ in range(14):
-            await _asyncio.sleep(0.26)
-            seen.add(app.query_one(f"#session-tab-{session.session_id}").label.plain)
-        # Debe haber mostrado varias ventanas desplazándose a la izquierda
-        assert len(seen) > 2, f"la marquesina no se movió: {seen}"
+        assert app._marquee_timer is not None
+
+        # Avanzar ticks del carrusel sin necesidad de hover y comprobar desplazamiento + loop
+        seen = []
+        total_steps = app._marquee_dwell + len(largo) + len(app._marquee_sep) + 2
+        for _ in range(total_steps):
+            app._tick_tab_marquee()
+            seen.append(app.query_one(f"#session-tab-{session.session_id}").label.plain)
+
+        assert len(set(seen)) > 10, f"el carrusel no se movió: {seen[:10]}"
         assert any(
             not v.startswith("Implementar") for v in seen
-        ), f"nunca avanzó más allá de la cabecera: {seen}"
-        assert any("complet" in v for v in seen), f"nunca mostró el medio: {seen}"
+        ), "nunca avanzó más allá del inicio"
+        assert any("distribuidos" in v for v in seen), "nunca mostró el final del título"
+        assert any("·" in v for v in seen), "nunca mostró el separador de bucle del carrusel"
 
-        # Al salir el ratón, vuelve la etiqueta estática con "..."
-        await pilot.hover("#new_session_btn")
+        # Al renombrar a un título corto, el timer del carrusel se detiene
+        app._apply_session_title(session.session_id, "Hilo corto")
         await pilot.pause()
-        restored = app.query_one(f"#session-tab-{session.session_id}").label.plain
-        assert restored.strip().endswith("..."), restored
+        assert app.query_one(f"#session-tab-{session.session_id}").label.plain == "Hilo corto"
         assert app._marquee_timer is None
 
 

@@ -246,7 +246,7 @@ class TerminalPanel(Static):
 
 
 class SessionTabButton(Button):
-    """Botón de pestaña que avisa a la app del hover (marquesina del título)."""
+    """Botón de pestaña de sesión."""
 
     def __init__(self, *args, session_id: str = "", **kwargs):
         super().__init__(*args, **kwargs)
@@ -254,10 +254,6 @@ class SessionTabButton(Button):
 
     def on_enter(self, event: events.Enter) -> None:
         try:
-            import os as _os
-
-            with open("/tmp/opencode/hover_dbg.log", "a") as _f:
-                _f.write(f"ENTER tab={self._tab_session_id}\n")
             app = self.app
             if hasattr(app, "_tab_hover_enter"):
                 app._tab_hover_enter(self._tab_session_id)
@@ -266,10 +262,6 @@ class SessionTabButton(Button):
 
     def on_leave(self, event: events.Leave) -> None:
         try:
-            import os as _os
-
-            with open("/tmp/opencode/hover_dbg.log", "a") as _f:
-                _f.write(f"LEAVE tab={self._tab_session_id}\n")
             app = self.app
             if hasattr(app, "_tab_hover_leave"):
                 app._tab_hover_leave(self._tab_session_id)
@@ -1055,8 +1047,8 @@ class KogniTermTUI(App):
     }
     .session-tab {
         width: auto;
-        min-width: 18;
-        max-width: 34;
+        min-width: 24;
+        max-width: 44;
         height: 1;
         margin: 0;
         padding: 0 1 0 2;
@@ -1295,13 +1287,14 @@ class KogniTermTUI(App):
         # Spinner animado en las etiquetas de las pestañas ocupadas
         self._session_spinner_frame = 0
         self._session_spinner_timer = None
-        # Marquesina del título al pasar el ratón por una pestaña
+        # Carrusel continuo del título para pestañas con texto largo
         self._hover_tab_id = None
         self._marquee_tick = 0
         self._marquee_timer = None
-        self._marquee_width = 26
-        self._marquee_dwell = 6
-        self._marquee_interval = 0.15
+        self._marquee_width = 34
+        self._marquee_sep = "   ·   "
+        self._marquee_dwell = 8
+        self._marquee_interval = 0.18
         # Estado interno del spinner animado
         self._spinner_frame = 0
         self._spinner_timer = None
@@ -5582,35 +5575,41 @@ class KogniTermTUI(App):
             pass
         return ""
 
+    def _carousel_window(self, text: str) -> str:
+        """Devuelve la ventana visible del carrusel continuo para un título largo."""
+        width = self._marquee_width
+        if len(text) <= width:
+            return text
+        loop = text + self._marquee_sep
+        period = len(loop)
+        dwell = self._marquee_dwell
+        cycle = dwell + period
+        t = self._marquee_tick % cycle
+        off = 0 if t < dwell else (t - dwell)
+        doubled = loop + loop
+        return doubled[off : off + width]
+
     def _session_tab_label(self, session, idx: int, total: int) -> str:
         label = session.title or f"Sesión {idx + 1}"
-        # Si no cabe, se corta y se marca con "..." para que se note.
-        # Mismo ancho que la ventana de la marquesina para no saltar de tamaño.
-        max_len = 26
-        if len(label) > max_len:
-            label = label[: max_len - 3].rstrip() + "..."
+        if len(label) > self._marquee_width:
+            label = self._carousel_window(label)
         return self._tab_prefix(session) + label
 
     def _update_tab_labels(self):
-        """Recalcula y aplica las etiquetas de las pestañas (hilo de la app).
-
-        La pestaña bajo el ratón la gobierna la marquesina y se salta aquí.
-        """
+        """Recalcula y aplica las etiquetas de las pestañas (hilo de la app)."""
         try:
             sessions = self.list_sessions()
         except Exception:
             return
         for idx, s in enumerate(sessions):
             try:
-                if s.session_id == self._hover_tab_id:
-                    continue
                 btn = self.query_one(f"#session-tab-{s.session_id}", Button)
                 btn.label = self._session_tab_label(s, idx, len(sessions))
             except Exception:
                 continue
 
     def _tab_hover_enter(self, session_id: str):
-        """El ratón entra en una pestaña: arranca la marquesina si no cabe."""
+        """El ratón entra en una pestaña: asegura el carrusel si no cabe."""
         try:
             session = self.get_session(session_id)
             if session is None:
@@ -5619,21 +5618,35 @@ class KogniTermTUI(App):
             if len(full) <= self._marquee_width:
                 return  # cabe entero, no hay nada que desplazar
             self._hover_tab_id = session_id
-            self._marquee_tick = 0
             self._start_marquee_timer()
         except Exception:
             pass
 
     def _tab_hover_leave(self, session_id: str):
-        """El ratón sale de la pestaña: se restaura su etiqueta estática."""
+        """El ratón sale de la pestaña."""
         try:
             if self._hover_tab_id != session_id:
                 return
             self._hover_tab_id = None
-            self._stop_marquee_timer()
-            self._update_tab_labels()
+            self._sync_marquee_timer()
         except Exception:
             pass
+
+    def _sync_marquee_timer(self):
+        """Arranca/para el timer del carrusel según haya títulos largos."""
+        try:
+            sessions = self.list_sessions()
+            any_overflow = any(
+                len(s.title or f"Sesión {idx + 1}") > self._marquee_width
+                for idx, s in enumerate(sessions)
+            )
+        except Exception:
+            return
+        if any_overflow and self._marquee_timer is None:
+            self._start_marquee_timer()
+        elif not any_overflow and self._marquee_timer is not None:
+            self._stop_marquee_timer()
+            self._marquee_tick = 0
 
     def _start_marquee_timer(self):
         try:
@@ -5653,37 +5666,31 @@ class KogniTermTUI(App):
         self._marquee_timer = None
 
     def _tick_tab_marquee(self):
-        """Desplaza la ventana visible del título (ping-pong con pausas)."""
+        """Avanza un paso del carrusel en todas las pestañas con título largo."""
         try:
             import threading as _th
 
             if _th.current_thread() is not _th.main_thread():
                 return
-            session = self.get_session(self._hover_tab_id) if self._hover_tab_id else None
-            if session is None:
-                self._stop_marquee_timer()
-                return
-            full = session.title or ""
+            sessions = self.list_sessions()
             width = self._marquee_width
-            if len(full) <= width:
+            overflow_sessions = [
+                (idx, s)
+                for idx, s in enumerate(sessions)
+                if len(s.title or f"Sesión {idx + 1}") > width
+            ]
+            if not overflow_sessions:
                 self._stop_marquee_timer()
-                self._update_tab_labels()
+                self._marquee_tick = 0
                 return
             self._marquee_tick += 1
-            span = len(full) - width
-            dwell = self._marquee_dwell
-            cycle = 2 * span + 2 * dwell
-            t = self._marquee_tick % cycle
-            if t < dwell:
-                off = 0
-            elif t < dwell + span:
-                off = t - dwell
-            elif t < 2 * dwell + span:
-                off = span
-            else:
-                off = span - (t - (2 * dwell + span))
-            btn = self.query_one(f"#session-tab-{session.session_id}", Button)
-            btn.label = self._tab_prefix(session) + full[off : off + width]
+            total = len(sessions)
+            for idx, s in overflow_sessions:
+                try:
+                    btn = self.query_one(f"#session-tab-{s.session_id}", Button)
+                    btn.label = self._session_tab_label(s, idx, total)
+                except Exception:
+                    continue
         except Exception:
             pass
 
@@ -5861,6 +5868,11 @@ class KogniTermTUI(App):
             # El spinner de las pestañas solo corre mientras haya trabajo
             try:
                 self._sync_session_spinner_timer()
+            except Exception:
+                pass
+            # El carrusel de las pestañas solo corre mientras haya títulos largos
+            try:
+                self._sync_marquee_timer()
             except Exception:
                 pass
         try:

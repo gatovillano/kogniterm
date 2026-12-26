@@ -118,7 +118,7 @@ class ToolExecutor:
 
         # Obtener skill_name
         skill_name = ""
-        if hasattr(llm_service, "skill_manager"):
+        if llm_service and getattr(llm_service, "skill_manager", None) is not None:
             skill = llm_service.skill_manager.get_skill_for_tool(tool_name)
             if skill:
                 skill_name = skill.name

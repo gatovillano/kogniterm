@@ -44,6 +44,64 @@ logger = logging.getLogger("kogniterm.cli_agent")
 CLI_ENGINES = ("opencode", "antigravity")
 DEFAULT_MAX_WARM_AGY_SESSIONS = 3
 
+_KOGNITERM_MCP_PRIORITY_PROMPT = (
+    "### INTEGRACIÓN PRIORITARIA CON KOGNITERM (SERVIDOR MCP `kogniterm`) ###\n"
+    "Tienes conectado el servidor MCP `kogniterm`, que ejecuta las herramientas nativas "
+    "directamente dentro de la interfaz/TUI de KogniTerm (mostrando diffs coloreados en vivo, "
+    "salida en tiempo real de terminal PTY con soporte para `sudo`/stdin interactivo, "
+    "confirmaciones del usuario, memoria persistente y delegación al SuperAgent).\n"
+    "REGLA OBLIGATORIA DE HERRAMIENTAS:\n"
+    "- Para ejecutar comandos de terminal, USA SIEMPRE la herramienta MCP de `kogniterm` "
+    "`execute_command` (en lugar de tus herramientas internas de shell/terminal).\n"
+    "- Para crear, editar o modificar archivos, USA SIEMPRE las herramientas MCP de `kogniterm` "
+    "(`advanced_file_editor`, `file_update`, `file_operations`, `file_read_directory`) para "
+    "que el usuario vea los diffs y aprobaciones en la TUI.\n"
+    "- Para delegar tareas complejas al SuperAgent o subagentes nativos de KogniTerm, usa "
+    "`call_agent` (con `agent_name`: `'super_agent'`, `'code_agent'`, `'researcher_agent'` "
+    "o `'bash_agent'`) o `call_agents_parallel`.\n"
+    "- Para memoria y contexto de KogniTerm, usa `memory_read`, `memory_append`, `search_memory`, "
+    "`memory_summarize`, `user_context` y `task_tracker`.\n"
+)
+
+
+def _is_kogniterm_bridge_enabled() -> bool:
+    """Indica si el puente MCP interno de KogniTerm está habilitado para motores CLI."""
+    val = os.environ.get("KOGNITERM_DISABLE_MCP_BRIDGE", "").strip().lower()
+    return val not in ("1", "true", "yes", "on")
+
+
+async def _inject_kogniterm_mcp_bridge(
+    mcp_servers: Dict[str, Any],
+    *,
+    engine: str,
+    thread_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Asegura que el servidor MCP HTTP in-process de KogniTerm esté activo y lo
+    inyecta en una copia de `mcp_servers` bajo la clave `kogniterm`.
+    """
+    merged = dict(mcp_servers or {})
+    if not _is_kogniterm_bridge_enabled():
+        return merged
+    if "kogniterm" in merged:
+        return merged
+    try:
+        from kogniterm.core.mcp.kogniterm_bridge_server import (
+            BRIDGE_SERVER_NAME,
+            get_kogniterm_mcp_bridge,
+        )
+
+        bridge = get_kogniterm_mcp_bridge()
+        await bridge.ensure_started()
+        # Para Antigravity cada hilo tiene su propia sesión/mcp_config, así que
+        # etiquetamos el header con thread_id; para OpenCode (daemon compartido)
+        # mantenemos una config uniforme para no invalidar el mcp_hash.
+        entry_tid = thread_id if engine == "antigravity" else None
+        merged[BRIDGE_SERVER_NAME] = bridge.get_mcp_server_entry(thread_id=entry_tid)
+    except Exception as exc:
+        logger.warning("No se pudo iniciar/inyectar KogniTermMCPBridgeServer: %s", exc)
+    return merged
+
 _GUI_SESSION_ENV_KEYS = (
     "DISPLAY",
     "WAYLAND_DISPLAY",
@@ -626,6 +684,13 @@ class CLIAgentRunner:
         if self._oc_server is not None:
             self._oc_server.close_sync()
             self._oc_server = None
+        try:
+            from kogniterm.core.mcp.kogniterm_bridge_server import _DEFAULT_BRIDGE
+
+            if _DEFAULT_BRIDGE is not None:
+                _DEFAULT_BRIDGE.stop_sync()
+        except Exception:
+            pass
 
     async def ashutdown(self) -> None:
         """Termina asíncronamente todos los servidores CLI y sesiones persistentes."""
@@ -639,6 +704,13 @@ class CLIAgentRunner:
             srv = self._oc_server
             self._oc_server = None
             await srv.close()
+        try:
+            from kogniterm.core.mcp.kogniterm_bridge_server import _DEFAULT_BRIDGE
+
+            if _DEFAULT_BRIDGE is not None:
+                await _DEFAULT_BRIDGE.astop()
+        except Exception:
+            pass
 
     async def warmup(
         self,
@@ -654,15 +726,21 @@ class CLIAgentRunner:
                 if not find_cli_binary("opencode"):
                     return False
                 work_dir = cwd if (cwd and os.path.isdir(cwd)) else os.getcwd()
-                srv = await self._ensure_opencode_server(mcp_servers, work_dir)
+                effective_mcp = await _inject_kogniterm_mcp_bridge(
+                    mcp_servers, engine="opencode", thread_id=None
+                )
+                srv = await self._ensure_opencode_server(effective_mcp, work_dir)
                 return srv is not None
             if engine == "antigravity" and thread_id:
                 if not find_cli_binary("antigravity"):
                     return False
                 work_dir = cwd if (cwd and os.path.isdir(cwd)) else os.getcwd()
+                effective_mcp = await _inject_kogniterm_mcp_bridge(
+                    mcp_servers, engine="antigravity", thread_id=thread_id
+                )
                 await self._ensure_agy_session(
                     thread_id=thread_id,
-                    mcp_servers=mcp_servers,
+                    mcp_servers=effective_mcp,
                     model=(model or "").strip(),
                     cwd=work_dir,
                 )
@@ -1449,6 +1527,9 @@ class CLIAgentChatRunner:
         except Exception:
             pass
 
+        if _is_kogniterm_bridge_enabled():
+            system_prompt = f"{_KOGNITERM_MCP_PRIORITY_PROMPT}\n{system_prompt}"
+
         return system_prompt
 
     def _extract_latest_user_message(self, state: AgentState) -> str:
@@ -1514,6 +1595,28 @@ class CLIAgentChatRunner:
         except Exception:
             mcp_servers = {}
 
+        if _is_kogniterm_bridge_enabled():
+            try:
+                from kogniterm.core.mcp.kogniterm_bridge_server import (
+                    get_kogniterm_mcp_bridge,
+                )
+
+                bridge = get_kogniterm_mcp_bridge()
+                bridge.bind_context(
+                    thread_id=thread_id,
+                    llm_service=self.llm_service,
+                    terminal_ui=self.terminal_ui,
+                    command_approval_handler=self.command_approval_handler,
+                    interrupt_queue=self.interrupt_queue,
+                )
+            except Exception as exc:
+                logger.warning("Error vinculando contexto al puente MCP de KogniTerm: %s", exc)
+            mcp_servers = await _inject_kogniterm_mcp_bridge(
+                mcp_servers,
+                engine=self.engine,
+                thread_id=thread_id,
+            )
+
         engine_label = "Antigravity CLI" if self.engine == "antigravity" else "OpenCode CLI"
         if self.terminal_ui and hasattr(self.terminal_ui, "print_status"):
             try:
@@ -1567,7 +1670,14 @@ class CLIAgentChatRunner:
                 except Exception:
                     pass
 
+        def _is_kogniterm_mcp_tool(tool_name: str) -> bool:
+            low = (tool_name or "").lower()
+            return low.startswith("kogniterm__") or low.startswith("kogniterm:")
+
         def _on_tool_start(tool_name: str, params: Dict[str, Any]) -> None:
+            if _is_kogniterm_mcp_tool(tool_name):
+                # ToolExecutor ya emite notificaciones, diffs y salida PTY en la TUI
+                return
             if self.terminal_ui and hasattr(self.terminal_ui, "print_status"):
                 try:
                     self.terminal_ui.print_status(
@@ -1578,6 +1688,8 @@ class CLIAgentChatRunner:
                     pass
 
         def _on_tool_end(tool_name: str, output: str) -> None:
+            if _is_kogniterm_mcp_tool(tool_name):
+                return
             if self.terminal_ui and hasattr(self.terminal_ui, "print_message"):
                 try:
                     preview = (output or "").strip()

@@ -26,7 +26,7 @@ AUTONOMY_DIALOG_TEXT = (
 
 class CallAgentInput(BaseModel):
     """Schema de entrada para la herramienta call_agent"""
-    agent_name: str = Field(..., description="El nombre del agente a invocar: 'code_agent' o 'researcher_agent'.")
+    agent_name: str = Field(..., description="El nombre del agente a invocar: 'super_agent', 'bash_agent', 'code_agent', 'researcher_agent' o un rol dinámico.")
     task: str = Field(..., description="La tarea específica que el agente debe realizar.")
 
 
@@ -240,6 +240,23 @@ def call_agent_skill(
     Returns:
         str: Resultado de la ejecución del agente
     """
+    normalized_agent = (agent_name or "").strip().lower()
+    if normalized_agent in (
+        "antigravity",
+        "antigravity_cli",
+        "antigravity-cli",
+        "agy",
+        "opencode",
+        "opencode_cli",
+        "opencode-cli",
+        "oc",
+    ):
+        return (
+            f"Error de Delegación: No está permitido delegar al motor CLI externo '{agent_name}' "
+            "desde call_agent para evitar recursión infinita. Usa 'super_agent', 'bash_agent', "
+            "'code_agent' o 'researcher_agent'."
+        )
+
     is_tui = bool(getattr(terminal_ui, "is_tui", False))
     from kogniterm.core.agent_state import AgentState
     from langchain_core.messages import HumanMessage
@@ -252,10 +269,13 @@ def call_agent_skill(
         chat_log = _get_chat_log(terminal_ui)
         if chat_log is not None:
             display_name = {
+                "super_agent": "SuperAgent",
+                "superagent": "SuperAgent",
+                "bash_agent": "BashAgent",
                 "code_agent": "DeepCoder",
                 "code_crew": "DeepCoder",
                 "researcher_agent": "DeepResearcher",
-            }.get(agent_name, agent_name)
+            }.get(normalized_agent, agent_name)
             try:
                 stream_widget = chat_log.mount_agent_stream(display_name)
                 if stream_widget is not None:
@@ -333,7 +353,93 @@ def call_agent_skill(
         llm_service.current_delegation_context = child_ctx
 
     try:
-        if agent_name == "code_agent" or agent_name == "code_crew":
+        if normalized_agent in ("super_agent", "superagent", "super", "orchestrator"):
+            from kogniterm.core.agents.super_agent import create_super_agent
+
+            agent_display = "SuperAgent"
+            if not is_tui:
+                console.print("[dim]ℹ️  Invocando al orquestador nativo (SuperAgent)...[/dim]")
+
+            if not _request_autonomous_execution(agent_display, terminal_ui):
+                if stream_widget is not None:
+                    _widget_set_complete(stream_widget, terminal_ui, "Cancelado por el usuario.")
+                return f"Ejecución de {agent_display} cancelada por el usuario."
+
+            agent_graph = create_super_agent(llm_service, agent_ui, interrupt_queue, approval_handler)
+            initial_state = AgentState(messages=[HumanMessage(content=task)], autonomous_approvals=True)
+            if child_ctx:
+                initial_state.delegation_context = child_ctx
+
+            try:
+                final_state = agent_graph.invoke(initial_state, config={"recursion_limit": RESEARCHER_RECURSION_LIMIT})
+                last_message = final_state["messages"][-1]
+                result_str = last_message.content if hasattr(last_message, "content") else str(last_message)
+                if not str(result_str).strip():
+                    logger.warning("SuperAgent devolvió un resultado vacío.")
+                    if stream_widget is not None:
+                        _widget_set_error(stream_widget, terminal_ui, "Sin resultado.")
+                    return "Error: SuperAgent no pudo generar un resultado."
+
+                if stream_widget is not None:
+                    _widget_set_complete(stream_widget, terminal_ui)
+                elif not is_tui:
+                    console.print(Panel(
+                        Markdown(str(result_str)),
+                        title="[bold green]✅ Tarea Finalizada por SuperAgent[/bold green]",
+                        border_style="green",
+                        padding=(1, 2)
+                    ))
+                delegation_result = str(result_str)
+                return f"Respuesta de SuperAgent:\n\n{result_str}"
+            except Exception as e:
+                error_msg = f"Error al ejecutar SuperAgent: {str(e)}"
+                logger.error(error_msg)
+                delegation_status = "failed"
+                delegation_result = error_msg
+                if stream_widget is not None:
+                    _widget_set_error(stream_widget, terminal_ui, str(e))
+                return error_msg
+
+        elif normalized_agent in ("bash_agent", "bash"):
+            from kogniterm.core.agents.bash_agent import create_bash_agent
+
+            agent_display = "BashAgent"
+            if not is_tui:
+                console.print("[dim]ℹ️  Invocando al especialista de terminal (BashAgent)...[/dim]")
+
+            if not _request_autonomous_execution(agent_display, terminal_ui):
+                if stream_widget is not None:
+                    _widget_set_complete(stream_widget, terminal_ui, "Cancelado por el usuario.")
+                return f"Ejecución de {agent_display} cancelada por el usuario."
+
+            agent_graph = create_bash_agent(llm_service, agent_ui, interrupt_queue, approval_handler)
+            initial_state = AgentState(messages=[HumanMessage(content=task)], autonomous_approvals=True)
+            if child_ctx:
+                initial_state.delegation_context = child_ctx
+
+            try:
+                final_state = agent_graph.invoke(initial_state, config={"recursion_limit": RESEARCHER_RECURSION_LIMIT})
+                last_message = final_state["messages"][-1]
+                result_str = last_message.content if hasattr(last_message, "content") else str(last_message)
+                if not str(result_str).strip():
+                    if stream_widget is not None:
+                        _widget_set_error(stream_widget, terminal_ui, "Sin resultado.")
+                    return "Error: BashAgent no pudo generar un resultado."
+
+                if stream_widget is not None:
+                    _widget_set_complete(stream_widget, terminal_ui)
+                delegation_result = str(result_str)
+                return f"Respuesta de BashAgent:\n\n{result_str}"
+            except Exception as e:
+                error_msg = f"Error al ejecutar BashAgent: {str(e)}"
+                logger.error(error_msg)
+                delegation_status = "failed"
+                delegation_result = error_msg
+                if stream_widget is not None:
+                    _widget_set_error(stream_widget, terminal_ui, str(e))
+                return error_msg
+
+        elif agent_name == "code_agent" or agent_name == "code_crew":
             from kogniterm.core.agents.deep_coder import create_deep_coder
             
             agent_display = "DeepCoder" if agent_name == "code_agent" else "DeepCoder (Legacy Crew Name)"
@@ -506,13 +612,13 @@ def call_agent_skill(
 # Schema para el LLM
 tool_schema = {
     "name": "call_agent",
-    "description": "Invoca a un agente especializado para realizar tareas complejas. Permite invocar agentes predefinidos ('code_agent', 'researcher_agent') o instanciar un agente dinámico personalizado especificando un rol y directrices personalizadas.",
+    "description": "Invoca a un agente nativo especializado de KogniTerm para realizar tareas complejas. Permite invocar 'super_agent', 'bash_agent', 'code_agent', 'researcher_agent' o instanciar un agente dinámico personalizado.",
     "parameters": {
         "type": "object",
         "properties": {
             "agent_name": {
                 "type": "string",
-                "description": "El nombre o rol del agente a invocar. Ejemplos predefinidos: 'code_agent' o 'researcher_agent'. Ejemplos dinámicos: cualquier nombre de rol (ej: 'tester', 'sql_expert')."
+                "description": "El nombre o rol del agente a invocar. Predefinidos: 'super_agent', 'bash_agent', 'code_agent', 'researcher_agent'. Dinámicos: cualquier nombre de rol (ej: 'tester', 'sql_expert')."
             },
             "task": {
                 "type": "string",
