@@ -238,15 +238,20 @@ class EmbeddingsService:
         self.provider = self.config.get("embeddings_provider", "fastembed")
         self.model = self.config.get("embeddings_model")
         self.api_key = self._get_api_key()
-        
-        # Ollama, FastEmbed and local sentence-transformers don't strictly need an API key
-        if self.provider in ["ollama", "fastembed", "sentence_transformers", "sentence-transformers"]:
-            self.adapter = self._get_adapter()
-        elif self.api_key:
-            self.adapter = self._get_adapter()
-        else:
+        self.adapter = None
+
+        try:
+            # Ollama, FastEmbed and local sentence-transformers don't strictly need an API key
+            if self.provider in ["ollama", "fastembed", "sentence_transformers", "sentence-transformers"]:
+                self.adapter = self._get_adapter()
+            elif self.api_key:
+                self.adapter = self._get_adapter()
+            else:
+                logger.warning(f"No API key found for provider {self.provider}. EmbeddingsService will not function.")
+        except Exception as e:
+            # No bloquear el arranque del servidor/LLM por embeddings.
+            logger.error(f"Embeddings deshabilitados: no se pudo inicializar el proveedor '{self.provider}': {e}")
             self.adapter = None
-            logger.warning(f"No API key found for provider {self.provider}. EmbeddingsService will not function.")
 
     @classmethod
     def get_instance(cls) -> "EmbeddingsService":
