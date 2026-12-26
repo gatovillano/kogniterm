@@ -203,6 +203,11 @@ async def lifespan(app: FastAPI):
             logger.error(
                 f"❌ Error crítico al inicializar LLMService en segundo plano: {e}"
             )
+            # Desbloquear handlers en espera para que devuelvan un error claro en lugar de colgar.
+            try:
+                pool.mark_init_failed(e, loop=loop)
+            except Exception:
+                pass
 
     asyncio.create_task(load_llm_service_background())
 
@@ -3823,7 +3828,16 @@ def create_app() -> FastAPI:
 
         await websocket.accept()
 
-        await pool.wait_until_ready()
+        try:
+            await pool.wait_until_ready()
+        except Exception as ready_exc:
+            logger.error(f"[WS:{session_id}] Pool no listo: {ready_exc}")
+            try:
+                await websocket.send_json({"type": "error", "data": f"Servidor no listo: {ready_exc}"})
+            except Exception:
+                pass
+            await websocket.close(code=1011)
+            return
 
         client_type = (
             websocket.query_params.get("client_type")
@@ -3858,7 +3872,14 @@ def create_app() -> FastAPI:
             try:
                 while True:
                     event = await event_queue.get()
-                    await websocket.send_json(event)
+                    try:
+                        await websocket.send_json(event)
+                    except WebSocketDisconnect:
+                        raise
+                    except Exception as send_exc:
+                        # No matar el relay por un evento no serializable u otro error puntual.
+                        logger.warning(f"[WS:{session_id}] No se pudo enviar evento {event.get('type')}: {send_exc}")
+                        continue
             except WebSocketDisconnect:
                 logger.info(f"[WS:{session_id}] relay_events: cliente desconectado")
             except asyncio.CancelledError:
@@ -3937,7 +3958,7 @@ def create_app() -> FastAPI:
                     agent_name = data.get("agent")
                     if not text and not images:
                         continue
-                    asyncio.create_task(
+                    task = asyncio.create_task(
                         session.send(
                             text,
                             pool._executor,
@@ -3945,6 +3966,16 @@ def create_app() -> FastAPI:
                             agent=agent_name if isinstance(agent_name, str) else None,
                         )
                     )
+                    def _log_send_task_result(t: asyncio.Task) -> None:
+                        try:
+                            exc = t.exception()
+                        except asyncio.CancelledError:
+                            return
+                        except Exception:
+                            return
+                        if exc:
+                            logger.error(f"[WS:{session_id}] session.send() falló: {exc}", exc_info=exc)
+                    task.add_done_callback(_log_send_task_result)
 
                 elif msg_type == "interrupt":
                     session.interrupt()

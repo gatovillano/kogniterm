@@ -1603,300 +1603,310 @@ class AgentSession:
 
             self.is_running = True
 
-            # 1. Manejo de Meta-comandos en el Servidor
-            processed = False
-            msg_lower = message.lower().strip()
+            try:
+                # 1. Manejo de Meta-comandos en el Servidor
+                processed = False
+                msg_lower = message.lower().strip()
 
-            if msg_lower in ("%reset", "/reset", "reset", "%clear", "/clear"):
-                self.agent_state.reset()
-                if self.thread_manager:
-                    self.thread_manager.save_thread_messages(self.session_id, [])
-                if hasattr(self.ui, "clear_chat"):
-                    self.ui.clear_chat()
-                self.ui.print_message("Conversación reiniciada/limpiada correctamente.", style="green")
-                processed = True
-            elif msg_lower in ("%index", "/index", "%init", "/init"):
-                self.ui.print_message("Iniciando re-indexación del espacio de trabajo...", style="cyan")
-                from kogniterm.server.app import run_indexing_task
-                asyncio.create_task(run_indexing_task(self.session_id))
-                processed = True
-            elif msg_lower in ("%undo", "/undo"):
-                if len(self.agent_state.messages) >= 2:
-                    self.agent_state.messages.pop()  # AI
-                    self.agent_state.messages.pop()  # Human
+                if msg_lower in ("%reset", "/reset", "reset", "%clear", "/clear"):
+                    self.agent_state.reset()
                     if self.thread_manager:
-                        self.thread_manager.save_thread_messages(
-                            self.session_id, self.agent_state.messages
-                        )
-                    self.ui.print_message("Última interacción eliminada.", style="yellow")
-                else:
-                    self.ui.print_message("No hay nada que deshacer.", style="red")
-                processed = True
-            elif msg_lower in ("%compact", "/compact", "%compress", "/compress"):
-                if len(self.agent_state.messages) > 2:
-                    self.ui.print_message("Comprimiendo historial de conversación...", style="cyan")
-                    try:
-                        compress_func = (
-                            getattr(self.llm_service, "compress_history", None)
-                            or getattr(self.llm_service, "summarize_conversation_history", None)
-                        )
-                        if compress_func is None:
-                            raise AttributeError("'LLMService' no tiene método de compresión de historial disponible.")
-                        loop = asyncio.get_event_loop()
-                        summary = await loop.run_in_executor(
-                            executor,
-                            compress_func,
-                            self.agent_state.messages
-                        )
-                        summary_failed = (
-                            not summary
-                            or (isinstance(summary, str) and (summary.startswith("Error") or summary.startswith("Could not")))
-                        )
-                        if not summary_failed:
-                            from langchain_core.messages import SystemMessage
-                            from kogniterm.core.history_manager import HistoryManager
-                            import os as _os
-                            try:
-                                keep_n = int(_os.getenv("KOGNITERM_COMPRESS_KEEP_MSGS", "20"))
-                            except Exception:
-                                keep_n = 20
-                            hm = getattr(self, "history_manager", None) or getattr(self.llm_service, "history_manager", None)
-                            if hm is not None and hasattr(hm, "build_compressed_history"):
-                                try:
-                                    built = hm.build_compressed_history(
-                                        list(self.agent_state.messages),
-                                        summary if isinstance(summary, str) else str(summary),
-                                        keep_recent=keep_n,
-                                        base_system_message=None,
-                                    )
-                                except Exception:
-                                    built = None
-                                new_history = built if isinstance(built, list) and built else [
-                                    SystemMessage(content=f"{HistoryManager.SUMMARY_MARKER}\n\n{summary}")
-                                ]
-                            else:
-                                new_history = [SystemMessage(content=f"{HistoryManager.SUMMARY_MARKER}\n\n{summary}")]
-                            self.agent_state.messages = new_history
-                            if hasattr(self, "llm_service") and self.llm_service:
-                                self.llm_service.conversation_history = self.agent_state.messages
-                            if hasattr(self, "history_manager") and self.history_manager:
-                                self.history_manager.conversation_history = self.agent_state.messages
-                            if self.thread_manager:
-                                self.thread_manager.save_thread_messages(self.session_id, self.agent_state.messages)
-                            self.ui.print_message("Historial comprimido exitosamente.", style="green")
-                        else:
-                            error_detail = f": {summary}" if summary else "."
-                            self.ui.print_message(f"No se pudo comprimir el historial{error_detail}", style="yellow")
-                    except Exception as e:
-                        self.ui.print_message(f"Error comprimiendo historial: {e}", style="red")
-                else:
-                    self.ui.print_message("El historial es demasiado corto para comprimir.", style="yellow")
-                processed = True
-            elif msg_lower in ("%help", "/help"):
-                help_text = (
-                    "**Comandos Mágicos de KogniTerm:**\n\n"
-                    "• `/clear` o `/reset` : Limpiar/Reiniciar conversación y memoria.\n"
-                    "• `/compact` o `/compress` : Comprimir historial de conversación.\n"
-                    "• `/undo` : Deshacer la última pregunta y respuesta.\n"
-                    "• `/skills` : Listar habilidades (skills) instaladas.\n"
-                    "• `/models` : Ver el modelo LLM actual o configurado.\n"
-                    "• `/provider` : Información del proveedor LLM activo.\n"
-                    "• `/plan` : Estado del modo planificación.\n"
-                    "• `/init` o `/index` : Re-indexar archivos del workspace.\n"
-                    "• `/session` o `/resume` : Gestionar hilos y sesiones guardadas.\n"
-                    "• `/instructions [list|add|remove|clear]` : Instrucciones del agente (Workspace/Global).\n"
-                    "• `/theme` : Tema visual.\n"
-                    "• `/help` : Mostrar este menú de ayuda."
-                )
-                self.ui.print_message(help_text, style="cyan")
-                processed = True
-            elif msg_lower in ("%skills", "/skills", "%skill", "/skill"):
-                if hasattr(self.llm_service, "skill_manager") and self.llm_service.skill_manager:
-                    skills = self.llm_service.skill_manager.get_available_skills()
-                    if skills:
-                        skill_lines = [f"• **{s.get('name', '')}**: {s.get('description', '')}" for s in skills]
-                        self.ui.print_message("🛠️ **Habilidades Disponibles:**\n" + "\n".join(skill_lines), style="cyan")
-                    else:
-                        self.ui.print_message("No se encontraron skills cargadas.", style="yellow")
-                else:
-                    self.ui.print_message("Gestor de skills no disponible.", style="yellow")
-                processed = True
-            elif msg_lower.startswith(("%models", "/models", "%model", "/model")):
-                parts = message.split(maxsplit=1)
-                if len(parts) > 1:
-                    new_model = parts[1].strip()
-                    if hasattr(self.llm_service, "set_model"):
-                        self.llm_service.set_model(new_model)
-                    elif hasattr(self.llm_service, "model_name"):
-                        self.llm_service.model_name = new_model
-                    os.environ["LITELLM_MODEL"] = new_model
-                    self.ui.print_message(f"Modelo actualizado a: `{new_model}`", style="green")
-                else:
-                    current_model = getattr(self.llm_service, "model_name", os.getenv("LITELLM_MODEL", "No especificado"))
-                    self.ui.print_message(f"🤖 **Modelo Actual:** `{current_model}`\n\nUsa `/model <nombre>` para cambiar de modelo.", style="cyan")
-                processed = True
-            elif msg_lower in ("%provider", "/provider"):
-                provider = getattr(self.llm_service, "provider", "Auto/Litellm")
-                model = getattr(self.llm_service, "model_name", "Default")
-                self.ui.print_message(f"🌐 **Proveedor:** {provider}\n🤖 **Modelo:** {model}", style="cyan")
-                processed = True
-            elif msg_lower in ("%plan", "/plan"):
-                self.ui.print_message("📋 **Modo Planificación:** Activo por defecto en KogniTerm Agent. Los cambios complejos generarán un `implementation_plan.md` antes de ejecutarse.", style="cyan")
-                processed = True
-            elif msg_lower == "/instructions" or msg_lower == "%instructions" or msg_lower.startswith(("/instructions ", "%instructions ")):
-                self._handle_instructions_command(message)
-                processed = True
-            elif msg_lower.startswith(("/session", "%session")):
-                if self.thread_manager:
-                    threads = self.thread_manager.list_threads()
-                    if threads:
-                        list_str = "\n".join([f"• `{t['id']}` : {t.get('title', 'Sin título')}" for t in threads[:10]])
-                        self.ui.print_message(f"🧵 **Hilos Guardados:**\n{list_str}\n\nUsa `/resume <id>` para cargar un hilo.", style="cyan")
-                    else:
-                        self.ui.print_message("No hay hilos guardados.", style="yellow")
-                else:
-                    self.ui.print_message("Gestor de hilos no disponible.", style="yellow")
-                processed = True
-            elif msg_lower.startswith(("/mcp", "%mcp")):
-                from kogniterm.core.mcp.mcp_manager import MCPManager
-                manager = MCPManager.get_instance()
-                parts = message.strip().split()
-                subcmd = parts[1].lower() if len(parts) > 1 else None
-
-                if subcmd in (None, "list"):
-                    statuses = manager.get_all_servers_status()
-                    if not statuses:
-                        self.ui.print_message("⚠️ No hay servidores MCP configurados.", style="yellow")
-                    else:
-                        lines = ["🔌 **Servidores MCP Configurados:**"]
-                        for name, info in statuses.items():
-                            st = info.get("status", "disconnected")
-                            trans = info.get("transport", "stdio")
-                            tools = info.get("tools", [])
-                            icon = "🟢" if st == "connected" else ("⏸️" if st == "disabled" else "🔴")
-                            lines.append(f"• {icon} **{name}** (`{trans}`) - *{st}*")
-                            if tools:
-                                lines.append(f"  *Herramientas ({len(tools)}):* {', '.join(tools)}")
-                        self.ui.print_message("\n".join(lines), style="cyan")
-                elif subcmd == "reload":
-                    await manager.reload()
-                    if hasattr(self.llm_service, "sync_tools"):
-                        self.llm_service.sync_tools()
-                    self.ui.print_message(f"✅ MCP recargado. Herramientas activas: {len(manager.active_tools)}", style="green")
-                processed = True
-            elif msg_lower.startswith(("/resume", "%resume")):
-                parts = message.split()
-                if len(parts) > 1:
-                    target_session = parts[1]
-                    loaded = (
-                        self.thread_manager.load_thread_messages(target_session)
-                        if self.thread_manager
-                        else None
-                    )
-                    self.ui.print_message(
-                        f"Reanudando desde hilo: {target_session}", style="blue"
-                    )
-                    if loaded:
-                        self.agent_state.messages[:] = loaded
-                        if hasattr(self, "llm_service") and self.llm_service:
-                            self.llm_service.conversation_history = loaded
-                        if hasattr(self, "history_manager") and self.history_manager:
-                            self.history_manager.conversation_history = loaded
+                        self.thread_manager.save_thread_messages(self.session_id, [])
+                    if hasattr(self.ui, "clear_chat"):
+                        self.ui.clear_chat()
+                    self.ui.print_message("Conversación reiniciada/limpiada correctamente.", style="green")
+                    processed = True
+                elif msg_lower in ("%index", "/index", "%init", "/init"):
+                    self.ui.print_message("Iniciando re-indexación del espacio de trabajo...", style="cyan")
+                    from kogniterm.server.app import run_indexing_task
+                    asyncio.create_task(run_indexing_task(self.session_id))
+                    processed = True
+                elif msg_lower in ("%undo", "/undo"):
+                    if len(self.agent_state.messages) >= 2:
+                        self.agent_state.messages.pop()  # AI
+                        self.agent_state.messages.pop()  # Human
                         if self.thread_manager:
-                            self.thread_manager.set_current_thread_id(target_session)
-                        self.ui.print_message(
-                            f"Hilo '{target_session}' cargado correctamente.",
-                            style="green",
-                        )
+                            self.thread_manager.save_thread_messages(
+                                self.session_id, self.agent_state.messages
+                            )
+                        self.ui.print_message("Última interacción eliminada.", style="yellow")
                     else:
-                        self.ui.print_message(
-                            f"No se pudo cargar el hilo '{target_session}'.",
-                            style="red",
-                        )
+                        self.ui.print_message("No hay nada que deshacer.", style="red")
                     processed = True
-                else:
-                    sessions = (
-                        self.thread_manager.list_threads()
-                        if self.thread_manager
-                        else []
+                elif msg_lower in ("%compact", "/compact", "%compress", "/compress"):
+                    if len(self.agent_state.messages) > 2:
+                        self.ui.print_message("Comprimiendo historial de conversación...", style="cyan")
+                        try:
+                            compress_func = (
+                                getattr(self.llm_service, "compress_history", None)
+                                or getattr(self.llm_service, "summarize_conversation_history", None)
+                            )
+                            if compress_func is None:
+                                raise AttributeError("'LLMService' no tiene método de compresión de historial disponible.")
+                            loop = asyncio.get_event_loop()
+                            summary = await loop.run_in_executor(
+                                executor,
+                                compress_func,
+                                self.agent_state.messages
+                            )
+                            summary_failed = (
+                                not summary
+                                or (isinstance(summary, str) and (summary.startswith("Error") or summary.startswith("Could not")))
+                            )
+                            if not summary_failed:
+                                from langchain_core.messages import SystemMessage
+                                from kogniterm.core.history_manager import HistoryManager
+                                import os as _os
+                                try:
+                                    keep_n = int(_os.getenv("KOGNITERM_COMPRESS_KEEP_MSGS", "20"))
+                                except Exception:
+                                    keep_n = 20
+                                hm = getattr(self, "history_manager", None) or getattr(self.llm_service, "history_manager", None)
+                                if hm is not None and hasattr(hm, "build_compressed_history"):
+                                    try:
+                                        built = hm.build_compressed_history(
+                                            list(self.agent_state.messages),
+                                            summary if isinstance(summary, str) else str(summary),
+                                            keep_recent=keep_n,
+                                            base_system_message=None,
+                                        )
+                                    except Exception:
+                                        built = None
+                                    new_history = built if isinstance(built, list) and built else [
+                                        SystemMessage(content=f"{HistoryManager.SUMMARY_MARKER}\n\n{summary}")
+                                    ]
+                                else:
+                                    new_history = [SystemMessage(content=f"{HistoryManager.SUMMARY_MARKER}\n\n{summary}")]
+                                self.agent_state.messages = new_history
+                                if hasattr(self, "llm_service") and self.llm_service:
+                                    self.llm_service.conversation_history = self.agent_state.messages
+                                if hasattr(self, "history_manager") and self.history_manager:
+                                    self.history_manager.conversation_history = self.agent_state.messages
+                                if self.thread_manager:
+                                    self.thread_manager.save_thread_messages(self.session_id, self.agent_state.messages)
+                                self.ui.print_message("Historial comprimido exitosamente.", style="green")
+                            else:
+                                error_detail = f": {summary}" if summary else "."
+                                self.ui.print_message(f"No se pudo comprimir el historial{error_detail}", style="yellow")
+                        except Exception as e:
+                            self.ui.print_message(f"Error comprimiendo historial: {e}", style="red")
+                    else:
+                        self.ui.print_message("El historial es demasiado corto para comprimir.", style="yellow")
+                    processed = True
+                elif msg_lower in ("%help", "/help"):
+                    help_text = (
+                        "**Comandos Mágicos de KogniTerm:**\n\n"
+                        "• `/clear` o `/reset` : Limpiar/Reiniciar conversación y memoria.\n"
+                        "• `/compact` o `/compress` : Comprimir historial de conversación.\n"
+                        "• `/undo` : Deshacer la última pregunta y respuesta.\n"
+                        "• `/skills` : Listar habilidades (skills) instaladas.\n"
+                        "• `/models` : Ver el modelo LLM actual o configurado.\n"
+                        "• `/provider` : Información del proveedor LLM activo.\n"
+                        "• `/plan` : Estado del modo planificación.\n"
+                        "• `/init` o `/index` : Re-indexar archivos del workspace.\n"
+                        "• `/session` o `/resume` : Gestionar hilos y sesiones guardadas.\n"
+                        "• `/instructions [list|add|remove|clear]` : Instrucciones del agente (Workspace/Global).\n"
+                        "• `/theme` : Tema visual.\n"
+                        "• `/help` : Mostrar este menú de ayuda."
                     )
-                    if sessions:
-                        session_list = "\n".join(
-                            [f"- {s['id']} : {s.get('title', '')}" for s in sessions]
+                    self.ui.print_message(help_text, style="cyan")
+                    processed = True
+                elif msg_lower in ("%skills", "/skills", "%skill", "/skill"):
+                    if hasattr(self.llm_service, "skill_manager") and self.llm_service.skill_manager:
+                        skills = self.llm_service.skill_manager.get_available_skills()
+                        if skills:
+                            skill_lines = [f"• **{s.get('name', '')}**: {s.get('description', '')}" for s in skills]
+                            self.ui.print_message("🛠️ **Habilidades Disponibles:**\n" + "\n".join(skill_lines), style="cyan")
+                        else:
+                            self.ui.print_message("No se encontraron skills cargadas.", style="yellow")
+                    else:
+                        self.ui.print_message("Gestor de skills no disponible.", style="yellow")
+                    processed = True
+                elif msg_lower.startswith(("%models", "/models", "%model", "/model")):
+                    parts = message.split(maxsplit=1)
+                    if len(parts) > 1:
+                        new_model = parts[1].strip()
+                        if hasattr(self.llm_service, "set_model"):
+                            self.llm_service.set_model(new_model)
+                        elif hasattr(self.llm_service, "model_name"):
+                            self.llm_service.model_name = new_model
+                        os.environ["LITELLM_MODEL"] = new_model
+                        self.ui.print_message(f"Modelo actualizado a: `{new_model}`", style="green")
+                    else:
+                        current_model = getattr(self.llm_service, "model_name", os.getenv("LITELLM_MODEL", "No especificado"))
+                        self.ui.print_message(f"🤖 **Modelo Actual:** `{current_model}`\n\nUsa `/model <nombre>` para cambiar de modelo.", style="cyan")
+                    processed = True
+                elif msg_lower in ("%provider", "/provider"):
+                    provider = getattr(self.llm_service, "provider", "Auto/Litellm")
+                    model = getattr(self.llm_service, "model_name", "Default")
+                    self.ui.print_message(f"🌐 **Proveedor:** {provider}\n🤖 **Modelo:** {model}", style="cyan")
+                    processed = True
+                elif msg_lower in ("%plan", "/plan"):
+                    self.ui.print_message("📋 **Modo Planificación:** Activo por defecto en KogniTerm Agent. Los cambios complejos generarán un `implementation_plan.md` antes de ejecutarse.", style="cyan")
+                    processed = True
+                elif msg_lower == "/instructions" or msg_lower == "%instructions" or msg_lower.startswith(("/instructions ", "%instructions ")):
+                    self._handle_instructions_command(message)
+                    processed = True
+                elif msg_lower.startswith(("/session", "%session")):
+                    if self.thread_manager:
+                        threads = self.thread_manager.list_threads()
+                        if threads:
+                            list_str = "\n".join([f"• `{t['id']}` : {t.get('title', 'Sin título')}" for t in threads[:10]])
+                            self.ui.print_message(f"🧵 **Hilos Guardados:**\n{list_str}\n\nUsa `/resume <id>` para cargar un hilo.", style="cyan")
+                        else:
+                            self.ui.print_message("No hay hilos guardados.", style="yellow")
+                    else:
+                        self.ui.print_message("Gestor de hilos no disponible.", style="yellow")
+                    processed = True
+                elif msg_lower.startswith(("/mcp", "%mcp")):
+                    from kogniterm.core.mcp.mcp_manager import MCPManager
+                    manager = MCPManager.get_instance()
+                    parts = message.strip().split()
+                    subcmd = parts[1].lower() if len(parts) > 1 else None
+
+                    if subcmd in (None, "list"):
+                        statuses = manager.get_all_servers_status()
+                        if not statuses:
+                            self.ui.print_message("⚠️ No hay servidores MCP configurados.", style="yellow")
+                        else:
+                            lines = ["🔌 **Servidores MCP Configurados:**"]
+                            for name, info in statuses.items():
+                                st = info.get("status", "disconnected")
+                                trans = info.get("transport", "stdio")
+                                tools = info.get("tools", [])
+                                icon = "🟢" if st == "connected" else ("⏸️" if st == "disabled" else "🔴")
+                                lines.append(f"• {icon} **{name}** (`{trans}`) - *{st}*")
+                                if tools:
+                                    lines.append(f"  *Herramientas ({len(tools)}):* {', '.join(tools)}")
+                            self.ui.print_message("\n".join(lines), style="cyan")
+                    elif subcmd == "reload":
+                        await manager.reload()
+                        if hasattr(self.llm_service, "sync_tools"):
+                            self.llm_service.sync_tools()
+                        self.ui.print_message(f"✅ MCP recargado. Herramientas activas: {len(manager.active_tools)}", style="green")
+                    processed = True
+                elif msg_lower.startswith(("/resume", "%resume")):
+                    parts = message.split()
+                    if len(parts) > 1:
+                        target_session = parts[1]
+                        loaded = (
+                            self.thread_manager.load_thread_messages(target_session)
+                            if self.thread_manager
+                            else None
                         )
                         self.ui.print_message(
-                            f"Hilos disponibles:\n{session_list}\n\nUsa '/resume <id>' para cargar uno.",
-                            style="blue",
+                            f"Reanudando desde hilo: {target_session}", style="blue"
                         )
+                        if loaded:
+                            self.agent_state.messages[:] = loaded
+                            if hasattr(self, "llm_service") and self.llm_service:
+                                self.llm_service.conversation_history = loaded
+                            if hasattr(self, "history_manager") and self.history_manager:
+                                self.history_manager.conversation_history = loaded
+                            if self.thread_manager:
+                                self.thread_manager.set_current_thread_id(target_session)
+                            self.ui.print_message(
+                                f"Hilo '{target_session}' cargado correctamente.",
+                                style="green",
+                            )
+                        else:
+                            self.ui.print_message(
+                                f"No se pudo cargar el hilo '{target_session}'.",
+                                style="red",
+                            )
+                        processed = True
                     else:
-                        self.ui.print_message("No hay hilos guardados.", style="yellow")
+                        sessions = (
+                            self.thread_manager.list_threads()
+                            if self.thread_manager
+                            else []
+                        )
+                        if sessions:
+                            session_list = "\n".join(
+                                [f"- {s['id']} : {s.get('title', '')}" for s in sessions]
+                            )
+                            self.ui.print_message(
+                                f"Hilos disponibles:\n{session_list}\n\nUsa '/resume <id>' para cargar uno.",
+                                style="blue",
+                            )
+                        else:
+                            self.ui.print_message("No hay hilos guardados.", style="yellow")
+                        processed = True
+                elif msg_lower.startswith(("/", "%")):
+                    self.ui.print_message(
+                        f"⚠️ Comando mágico no reconocido: `{message}`.\nUsa `/help` para ver la lista de comandos disponibles.",
+                        style="yellow"
+                    )
                     processed = True
-            elif msg_lower.startswith(("/", "%")):
-                self.ui.print_message(
-                    f"⚠️ Comando mágico no reconocido: `{message}`.\nUsa `/help` para ver la lista de comandos disponibles.",
-                    style="yellow"
-                )
-                processed = True
 
-            if processed:
-                self.ui._push("done", {"session_id": self.session_id})
+                if processed:
+                    self.ui._push("done", {"session_id": self.session_id})
+                    self.is_running = False
+                    return
+
+                # 2. Flujo normal de agente
+                images = normalize_attached_images(images)
+                if images:
+                    logger.info(
+                        "[Session:%s] %d imagen(es) adjunta(s) recibidas (%d chars base64 total).",
+                        self.session_id, len(images), sum(len(i) for i in images),
+                    )
+                self.ui._push("user_message", {"text": message, "images": images})
+                if images:
+                    content_blocks = []
+                    if message:
+                        content_blocks.append({"type": "text", "text": message})
+                    else:
+                        content_blocks.append({"type": "text", "text": "[Imagen adjunta: analízala o descríbela.]"})
+                    for img in images:
+                        content_blocks.append({
+                            "type": "image_url",
+                            "image_url": {"url": img}
+                        })
+                    human_msg = HumanMessage(content=content_blocks, id=user_message_id)
+                else:
+                    human_msg = HumanMessage(content=message, id=user_message_id)
+
+                self.agent_state.add_message(human_msg)
+                if self.thread_manager:
+                    self.thread_manager.save_thread_messages(
+                        self.session_id, self.agent_state.messages
+                    )
+
+                # Nombrado inmediato del hilo si aún no tiene título significativo
+                if self.thread_manager:
+                    try:
+                        current = self.thread_manager.get_thread(self.session_id)
+                        generic_titles = {
+                            "Nueva conversación", "Nueva Conversación",
+                            "Conversación sin título", "Conversación", "",
+                        }
+                        if current and (
+                            current.title in generic_titles
+                            or current.title == self.session_id
+                        ):
+                            immediate_title = ThreadManager._fallback_title(message)
+                            if immediate_title and immediate_title != "Conversación":
+                                self.thread_manager.rename_thread(
+                                    self.session_id, immediate_title, source="fallback"
+                                )
+                                self.ui._push(
+                                    "thread_title_updated",
+                                    {"thread_id": self.session_id, "title": immediate_title},
+                                )
+                    except Exception as exc:
+                        logger.debug(
+                            f"[Session:{self.session_id}] No se pudo aplicar nombrado inmediato: {exc}"
+                        )
+
+            except Exception as exc:
+                logger.error(f"[Session:{self.session_id}] Error inesperado en send() (preparación): {exc}", exc_info=True)
+                try:
+                    self.ui._push("error", {"message": str(exc)})
+                except Exception:
+                    pass
                 self.is_running = False
                 return
-
-            # 2. Flujo normal de agente
-            images = normalize_attached_images(images)
-            if images:
-                logger.info(
-                    "[Session:%s] %d imagen(es) adjunta(s) recibidas (%d chars base64 total).",
-                    self.session_id, len(images), sum(len(i) for i in images),
-                )
-            self.ui._push("user_message", {"text": message, "images": images})
-            if images:
-                content_blocks = []
-                if message:
-                    content_blocks.append({"type": "text", "text": message})
-                else:
-                    content_blocks.append({"type": "text", "text": "[Imagen adjunta: analízala o descríbela.]"})
-                for img in images:
-                    content_blocks.append({
-                        "type": "image_url",
-                        "image_url": {"url": img}
-                    })
-                human_msg = HumanMessage(content=content_blocks, id=user_message_id)
-            else:
-                human_msg = HumanMessage(content=message, id=user_message_id)
-
-            self.agent_state.add_message(human_msg)
-            if self.thread_manager:
-                self.thread_manager.save_thread_messages(
-                    self.session_id, self.agent_state.messages
-                )
-
-            # Nombrado inmediato del hilo si aún no tiene título significativo
-            if self.thread_manager:
-                try:
-                    current = self.thread_manager.get_thread(self.session_id)
-                    generic_titles = {
-                        "Nueva conversación", "Nueva Conversación",
-                        "Conversación sin título", "Conversación", "",
-                    }
-                    if current and (
-                        current.title in generic_titles
-                        or current.title == self.session_id
-                    ):
-                        immediate_title = ThreadManager._fallback_title(message)
-                        if immediate_title and immediate_title != "Conversación":
-                            self.thread_manager.rename_thread(
-                                self.session_id, immediate_title, source="fallback"
-                            )
-                            self.ui._push(
-                                "thread_title_updated",
-                                {"thread_id": self.session_id, "title": immediate_title},
-                            )
-                except Exception as exc:
-                    logger.debug(
-                        f"[Session:{self.session_id}] No se pudo aplicar nombrado inmediato: {exc}"
-                    )
 
             loop = asyncio.get_event_loop()
             try:
@@ -2156,6 +2166,26 @@ class SessionPool:
         if self._llm_service and self._loop:
             return
         await self.ready_event.wait()
+        if not (self._llm_service and self._loop):
+            err = getattr(self, "_init_error", None)
+            if err:
+                raise RuntimeError(f"LLMService no se pudo inicializar: {err}")
+            raise RuntimeError("SessionPool no inicializado.")
+
+    def mark_init_failed(self, error: Exception, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+        """Desbloquea a los waiters cuando la inicialización falla."""
+        self._init_error = str(error)
+        target_loop = loop or self._loop
+        try:
+            if target_loop and target_loop.is_running():
+                target_loop.call_soon_threadsafe(self.ready_event.set)
+            else:
+                self.ready_event.set()
+        except Exception:
+            try:
+                self.ready_event.set()
+            except Exception:
+                pass
 
     def initialize(
         self, llm_service: LLMService, loop: asyncio.AbstractEventLoop
@@ -2163,6 +2193,7 @@ class SessionPool:
         """Debe llamarse en el lifespan de la app, una sola vez."""
         self._llm_service = llm_service
         self._loop = loop
+        self._init_error = None
         self._thread_manager = ThreadManager(workspace_dir=os.getcwd())
         logger.info("SessionPool inicializado con LLMService y ThreadManager.")
 
