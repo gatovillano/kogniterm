@@ -129,13 +129,15 @@ def build_native_renderable(thinking: str, response: str) -> Any:
 
     def _render_resp(resp_str: str) -> Any:
         if isinstance(resp_str, str) and (
-            "\x1b" in resp_str or "┃" in resp_str or "╭" in resp_str or "┬" in resp_str or "─" in resp_str or "┼" in resp_str
+            "\x1b" in resp_str or ("```" not in resp_str and ("┃" in resp_str or "╭" in resp_str or "┬" in resp_str or "─" in resp_str or "┼" in resp_str))
         ):
             return Padding(Text.from_ansi(resp_str), (1, 0, 1, 0))
-        return Padding(Markdown(resp_str), (2, 0, 1, 0))
+        from kogniterm.utils.markdown_render import render_markdown
+        return Padding(render_markdown(resp_str), (2, 0, 1, 0))
 
     if thinking and not response:
-        thinking_content = Markdown(thinking)
+        from kogniterm.utils.markdown_render import render_markdown
+        thinking_content = render_markdown(thinking)
         thought_panel = Panel(
             thinking_content,
             title=f"{Icons.THINKING} KogniTerm Pensando...",

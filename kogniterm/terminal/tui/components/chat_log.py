@@ -488,7 +488,8 @@ class ChatLogWidget(VerticalScroll):
             try: text = json.dumps(text, indent=2)
             except: text = str(text)
         
-        markdown_content = Markdown(text)
+        from kogniterm.utils.markdown_render import render_markdown
+        markdown_content = render_markdown(text)
 
         def _mount_agent(md):
             try:
@@ -582,8 +583,8 @@ class ChatLogWidget(VerticalScroll):
                     from rich.text import Text
                     renderable = Padding(Text.from_ansi(content), (1, 0, 1, 2))
                 else:
-                    from rich.markdown import Markdown
-                    renderable = Padding(Markdown(content), (1, 0, 1, 2))
+                    from kogniterm.utils.markdown_render import render_markdown
+                    renderable = Padding(render_markdown(content), (1, 0, 1, 2))
             else:
                 renderable = content
             terminal_command = tool_name  # para el caso no-terminal, coincide con tool_name

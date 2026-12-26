@@ -221,7 +221,8 @@ class ToolOutputWidget(Static):
         if self._is_terminal_tool() or self._has_ansi(data):
             renderable = self._render_pyte(data)
         elif self._is_markdown(data):
-            renderable = Markdown(data)
+            from kogniterm.utils.markdown_render import render_markdown
+            renderable = render_markdown(data)
         else:
             lang = self.language or self._detect_language(data)
             if lang and lang.lower() not in ("bash", "sh", "zsh", "terminal", "execute_command", "run_command"):
