@@ -384,6 +384,7 @@ export const KEY_PROVIDERS = [
   { id: "openai", env: "OPENAI_API_KEY" },
   { id: "anthropic", env: "ANTHROPIC_API_KEY" },
   { id: "openrouter", env: "OPENROUTER_API_KEY" },
+  { id: "ollama_cloud", env: "OLLAMA_CLOUD_API_KEY" },
   { id: "kilocode", env: "KILOCODE_API_KEY" },
   { id: "inception", env: "INCEPTION_API_KEY" },
   { id: "opencode", env: "OPENCODE_API_KEY" },
