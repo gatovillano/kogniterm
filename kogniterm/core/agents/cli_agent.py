@@ -1726,23 +1726,22 @@ class CLIAgentChatRunner:
                 return
             call_id = tool_call_ids.pop(f"__last__:{tool_name}", None)
             try:
+                is_tui = bool(getattr(self.terminal_ui, "is_tui", False))
+                if is_tui:
+                    # TUI: la notificación de inicio ya muestra la herramienta ejecutada.
+                    # No volcamos la salida nativa del motor CLI como texto/bloque.
+                    return
                 if hasattr(self.terminal_ui, "update_tool_display"):
-                    preview = (output or "").strip()
-                    if len(preview) > 4000:
-                        preview = preview[:4000] + "\n…(truncado)"
+                    # Desktop/web: marcar la herramienta como completada sin mostrar
+                    # la salida nativa en texto plano (solo nombre + acción/comando).
                     self.terminal_ui.update_tool_display(
                         tool_name,
-                        preview or "OK",
+                        "",
                         tool_call_id=call_id,
                     )
                 elif hasattr(self.terminal_ui, "print_message"):
-                    preview = (output or "").strip()
-                    if len(preview) > 220:
-                        preview = preview[:220] + "…"
-                    if preview and preview != "OK":
-                        self.terminal_ui.print_message(
-                            f"✔ `{tool_name}`: {preview}", style="dim"
-                        )
+                    # Fallback mínimo: sin volcar salida en texto plano.
+                    pass
             except Exception:
                 pass
 

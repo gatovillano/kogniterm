@@ -503,8 +503,12 @@ export function useSession(tabId: string) {
     } else if (type === "tool_call" || type === "tool_start") {
       setTabRunning(tabId, true);
       const name = data?.name || data?.tool || (typeof data === "string" ? data : "herramienta");
-      // execute_command y comandos de terminal usan la terminal interactiva (AgentTerminal), no el ToolIndicator
-      if (isTerminalTool(name)) {
+      // Las herramientas nativas de motores CLI (OpenCode/Antigravity) deben mostrarse como indicador
+      // compacto (nombre + comando/archivo), sin salida en texto plano.
+      // Evitamos duplicar el terminal interactivo real de KogniTerm (execute_command con AgentTerminal).
+      const isKogniTermInteractiveTerminal =
+        isTerminalTool(name) && (Boolean((data as any)?.interactive_terminal) || Boolean((data as any)?.interactive));
+      if (isKogniTermInteractiveTerminal) {
         return;
       }
       const toolCallId = data?.tool_call_id || data?.tool_id || data?.id || uid("tcall");
@@ -524,9 +528,6 @@ export function useSession(tabId: string) {
       });
     } else if (type === "tool_result" || type === "tool_output") {
       const toolName = data?.tool || data?.name;
-      if (isTerminalTool(toolName)) {
-        return;
-      }
       const output = typeof data === "string" ? data : (data?.content ?? data?.output ?? data?.result ?? (data ? JSON.stringify(data, null, 2) : ""));
       const toolCallId = data?.tool_call_id || data?.tool_id || data?.id;
       tabs.updateToolResult(tabId, {

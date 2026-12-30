@@ -27,9 +27,9 @@ export function ToolIndicator(props: ToolIndicatorProps) {
     return "herramienta";
   };
 
-  if (isTerminalTool(props.message.toolName || toolName())) {
-    return null;
-  }
+  // No ocultar aquí: el filtrado de duplicados (terminal interactiva KogniTerm vs
+  // herramienta nativa CLI) se hace al crear el evento en session.ts.
+
 
   const action = () => {
     if (props.message.toolDescription) return String(props.message.toolDescription);
