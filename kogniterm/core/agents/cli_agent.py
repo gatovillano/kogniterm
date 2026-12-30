@@ -1674,24 +1674,68 @@ class CLIAgentChatRunner:
             low = (tool_name or "").lower()
             return low.startswith("kogniterm__") or low.startswith("kogniterm:")
 
+        tool_call_seq = {"n": 0}
+        tool_call_ids: Dict[str, str] = {}
+
+        def _next_tool_call_id(tool_name: str) -> str:
+            tool_call_seq["n"] += 1
+            return f"cli_{thread_id}_{tool_call_seq['n']}_{abs(hash(tool_name)) % 10000}"
+
         def _on_tool_start(tool_name: str, params: Dict[str, Any]) -> None:
             if _is_kogniterm_mcp_tool(tool_name):
                 # ToolExecutor ya emite notificaciones, diffs y salida PTY en la TUI
                 return
-            if self.terminal_ui and hasattr(self.terminal_ui, "print_status"):
-                try:
+            if not self.terminal_ui:
+                return
+            call_id = _next_tool_call_id(tool_name)
+            tool_call_ids[tool_name + ":" + str(tool_call_seq["n"])] = call_id
+            # Guardar también por nombre para emparejar el fin (último de ese nombre)
+            tool_call_ids[f"__last__:{tool_name}"] = call_id
+            try:
+                if hasattr(self.terminal_ui, "print_tool_notification"):
+                    desc = ""
+                    if isinstance(params, dict):
+                        desc = str(
+                            params.get("command")
+                            or params.get("file_path")
+                            or params.get("path")
+                            or params.get("query")
+                            or params.get("url")
+                            or ""
+                        )
+                    self.terminal_ui.print_tool_notification(
+                        tool_name,
+                        desc,
+                        tool_id=call_id,
+                        tool_call_id=call_id,
+                        args=params if isinstance(params, dict) else {},
+                        command=str(params.get("command", "")) if isinstance(params, dict) else "",
+                    )
+                elif hasattr(self.terminal_ui, "print_status"):
                     self.terminal_ui.print_status(
                         f"🔧 [{engine_label}] Ejecutando `{tool_name}`...",
                         spinner_style="dots",
                     )
-                except Exception:
-                    pass
+            except Exception:
+                pass
 
         def _on_tool_end(tool_name: str, output: str) -> None:
             if _is_kogniterm_mcp_tool(tool_name):
                 return
-            if self.terminal_ui and hasattr(self.terminal_ui, "print_message"):
-                try:
+            if not self.terminal_ui:
+                return
+            call_id = tool_call_ids.pop(f"__last__:{tool_name}", None)
+            try:
+                if hasattr(self.terminal_ui, "update_tool_display"):
+                    preview = (output or "").strip()
+                    if len(preview) > 4000:
+                        preview = preview[:4000] + "\n…(truncado)"
+                    self.terminal_ui.update_tool_display(
+                        tool_name,
+                        preview or "OK",
+                        tool_call_id=call_id,
+                    )
+                elif hasattr(self.terminal_ui, "print_message"):
                     preview = (output or "").strip()
                     if len(preview) > 220:
                         preview = preview[:220] + "…"
@@ -1699,8 +1743,8 @@ class CLIAgentChatRunner:
                         self.terminal_ui.print_message(
                             f"✔ `{tool_name}`: {preview}", style="dim"
                         )
-                except Exception:
-                    pass
+            except Exception:
+                pass
 
         turn_task = asyncio.create_task(
             self.runner.run_turn(
