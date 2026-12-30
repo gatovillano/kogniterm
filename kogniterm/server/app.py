@@ -670,12 +670,12 @@ def create_app() -> FastAPI:
             nonlocal ollama_cloud_models
             ollama_cloud_key = cm.get_api_key("ollama_cloud") or os.environ.get("OLLAMA_CLOUD_API_KEY")
             ollama_cloud_base = os.environ.get("OLLAMA_CLOUD_API_BASE") or "https://ollama.com/v1"
-            if not ollama_cloud_key:
-                return
             try:
                 async with httpx.AsyncClient() as client:
-                    headers = {"Authorization": f"Bearer {ollama_cloud_key}"}
-                    resp = await client.get(f"{ollama_cloud_base}/models", headers=headers, timeout=2.0)
+                    headers = {}
+                    if ollama_cloud_key:
+                        headers["Authorization"] = f"Bearer {ollama_cloud_key}"
+                    resp = await client.get(f"{ollama_cloud_base}/models", headers=headers, timeout=5.0)
                     if resp.status_code == 200:
                         data = resp.json()
                         fetched = []
@@ -860,6 +860,8 @@ def create_app() -> FastAPI:
             provider = "openai"
         elif "claude" in model_lower or "anthropic" in model_lower:
             provider = "anthropic"
+        elif model_lower.startswith("ollama_cloud/") or model_lower.startswith("ollama-cloud/"):
+            provider = "ollama_cloud"
         elif "ollama" in model_lower:
             provider = "ollama"
         elif "kilocode" in model_lower:
@@ -886,6 +888,7 @@ def create_app() -> FastAPI:
     @application.post("/config/llm", tags=["Configuración"])
     async def update_llm_config(req: LLMConfigRequest):
         """Actualiza el modelo y la API key del LLM en el ConfigManager y en las sesiones activas."""
+        nonlocal _cached_models_data, _cached_models_time
         from kogniterm.terminal.config_manager import ConfigManager
 
         cm = ConfigManager()
@@ -935,8 +938,10 @@ def create_app() -> FastAPI:
                     provider = "anthropic"
                 elif "openrouter" in model_lower:
                     provider = "openrouter"
-                elif "ollama" in model_lower:
+                elif model_lower.startswith("ollama_cloud/") or model_lower.startswith("ollama-cloud/"):
                     provider = "ollama_cloud"
+                elif model_lower.startswith("ollama/") or "ollama" in model_lower:
+                    provider = "ollama"
                 elif "kilocode" in model_lower:
                     provider = "kilocode"
                 elif "inception" in model_lower or "mercury" in model_lower:
@@ -967,6 +972,11 @@ def create_app() -> FastAPI:
                     eff_model = target_model or cm.get_config("default_model")
                     if eff_model and hasattr(session.manager, "set_model"):
                         session.manager.set_model(eff_model)
+
+        # Invalidar caché de modelos para que la UI vea cambios (nueva key/proveedor) al instante
+        if req.api_key or req.provider or req.model:
+            _cached_models_data = None
+            _cached_models_time = 0.0
 
         return {
             "status": "ok",
